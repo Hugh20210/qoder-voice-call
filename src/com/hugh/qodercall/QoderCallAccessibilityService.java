@@ -1,7 +1,9 @@
 package com.hugh.qodercall;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.content.SharedPreferences;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
@@ -11,6 +13,13 @@ import android.widget.Toast;
 public class QoderCallAccessibilityService extends AccessibilityService {
     private static final String TAG = "QoderCallService";
     private static final String QODER_CN_PKG = "com.qoder.mobile.cn";
+    private static final String ID_SHEET = "composer.modelSheet";
+    private static final String ID_ROW = "composer.modelRow";
+    private static final String ID_CUSTOM_TAB = "composer.modelGroup.custom";
+    private static final String ID_LIST = "composer.modelList";
+    private static final String ID_TARGET_OPTION = "composer.modelOption.magpie/group/new-1";
+    private static final String ID_ADD = "composer.addButton";
+    private static final String ID_START_VOICE = "composer.realtimeVoiceButton";
 
     private final AutomationDecider decider = new AutomationDecider();
     private long activeRequestAt = -1L;
@@ -20,17 +29,15 @@ public class QoderCallAccessibilityService extends AccessibilityService {
     private static final class Found {
         final AutomationDecider.Signals s = new AutomationDecider.Signals();
         AccessibilityNodeInfo localChip;
-        AccessibilityNodeInfo plusButton;
-        AccessibilityNodeInfo plusButtonFallback;
-        AccessibilityNodeInfo modelMenuItem;
-        AccessibilityNodeInfo targetModelRow;
-        AccessibilityNodeInfo scrollable;
-        AccessibilityNodeInfo guideStart;
-        AccessibilityNodeInfo startConversation;
-        AccessibilityNodeInfo overlayCancel;
         boolean cloudChipSelected = false;
-        boolean hasCamera = false;
-        boolean hasFile = false;
+        AccessibilityNodeInfo modelRow;
+        AccessibilityNodeInfo customTab;
+        AccessibilityNodeInfo targetOption;
+        AccessibilityNodeInfo listScrollable;
+        AccessibilityNodeInfo addButton;
+        AccessibilityNodeInfo startVoice;
+        AccessibilityNodeInfo guideStart;
+        AccessibilityNodeInfo overlayCancel;
     }
 
     @Override
@@ -42,17 +49,15 @@ public class QoderCallAccessibilityService extends AccessibilityService {
         long now = System.currentTimeMillis();
 
         if (reqAt <= 0L || doneAt == reqAt) return;
-
         if (now - reqAt > AutomationDecider.COMMAND_TTL_MS) {
             prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
             if (!timeoutNotified) {
                 timeoutNotified = true;
-                safeToast("未能在「本机 + 免费-自动-NEW」下进入语音，已停止操作（未改用 Auto）。请检查电脑远程控制后重试。");
+                safeToast("进入语音超时，已停止自动操作（未改用 Auto）。");
             }
             return;
         }
-
-        if (now - lastEvalAt < 350L) return;
+        if (now - lastEvalAt < 300L) return;
         lastEvalAt = now;
 
         if (reqAt != activeRequestAt) {
@@ -67,36 +72,29 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             CharSequence pkg = root.getPackageName();
             if (pkg != null && !QODER_CN_PKG.contentEquals(pkg)) return;
             Found f = new Found();
-            int[] budget = new int[]{1500};
+            int[] budget = new int[]{1800};
             collect(root, f, budget, 0);
-            if (f.plusButton == null) assignPlusByGeometry(root, f);
             finalizeSignals(f);
 
             AutomationDecider.Decision d = decider.decide(f.s, now);
             if (d.action == AutomationDecider.Action.ALREADY_ACTIVE) {
                 prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
-                Log.i(TAG, "Voice conversation active with local/free-auto flow.");
+                Log.i(TAG, "Voice active with free-auto model.");
                 return;
             }
             if (d.action == AutomationDecider.Action.FAIL_TERMINAL) {
                 prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
-                safeToast("未找到可选的「免费-自动-NEW」模型，已停在语音前（未用 Auto 代跑）。请确认顶部选中的是本机电脑。");
+                safeToast("未能选中「免费-自动-NEW」，已停在语音前（未用其他模型代跑）。");
                 return;
             }
-
-            if (d.action == AutomationDecider.Action.CLOSE_MODEL_SHEET
-                    || d.action == AutomationDecider.Action.CLOSE_PLUS_MENU) {
-                if (performGlobalAction(GLOBAL_ACTION_BACK)) {
-                    decider.markExecuted(d.action, now);
-                    Log.i(TAG, "Executed back action: " + d.action);
-                }
+            if (d.action == AutomationDecider.Action.CLOSE_MODEL_SHEET) {
+                if (performGlobalAction(GLOBAL_ACTION_BACK)) decider.markExecuted(d.action, now);
                 return;
             }
-
             if (d.action == AutomationDecider.Action.SCROLL_MODEL_LIST) {
-                if (performScroll(f.scrollable)) {
+                if (performListScroll(f.listScrollable)) {
                     decider.markExecuted(d.action, now);
-                    Log.i(TAG, "Scrolled model list looking for target model.");
+                    Log.i(TAG, "Scrolled modelList.");
                 }
                 return;
             }
@@ -104,17 +102,21 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo target = null;
             switch (d.action) {
                 case CLICK_LOCAL_TAB: target = f.localChip; break;
-                case OPEN_PLUS_MENU: target = f.plusButton != null ? f.plusButton : f.plusButtonFallback; break;
-                case OPEN_MODEL_SELECTOR: target = f.modelMenuItem; break;
-                case SELECT_TARGET_MODEL: target = f.targetModelRow; break;
+                case CLICK_ADD_BUTTON: target = f.addButton; break;
+                case OPEN_MODEL_SELECTOR: target = f.modelRow; break;
+                case CLICK_CUSTOM_MODEL_TAB: target = f.customTab; break;
+                case SELECT_TARGET_MODEL: target = f.targetOption; break;
+                case CLICK_START_CONVERSATION: target = f.startVoice; break;
                 case CLICK_GUIDE_START: target = f.guideStart; break;
-                case CLICK_START_CONVERSATION: target = f.startConversation; break;
                 case DISMISS_OVERLAY: target = f.overlayCancel; break;
                 default: break;
             }
             if (target != null && performClick(target)) {
                 decider.markExecuted(d.action, now);
                 Log.i(TAG, "Executed action: " + d.action);
+            } else if (d.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR) {
+                // 若 + 浮层挡住 modelRow 导致点击失败，先返回收起遮挡层再重试
+                performGlobalAction(GLOBAL_ACTION_BACK);
             }
         } catch (RuntimeException e) {
             Log.w(TAG, "Transient node error, retry on next event.");
@@ -123,14 +125,15 @@ public class QoderCallAccessibilityService extends AccessibilityService {
 
     private void finalizeSignals(Found f) {
         f.s.localTabSwitchNeeded = f.cloudChipSelected && f.localChip != null;
-        f.s.plusButtonAvailable = (f.plusButton != null || f.plusButtonFallback != null);
-        f.s.modelMenuItemAvailable = (f.modelMenuItem != null);
-        f.s.targetModelRowPresent = (f.targetModelRow != null);
-        f.s.modelListScrollable = (f.scrollable != null);
-        f.s.plusMenuOpen = f.hasCamera && f.hasFile;
-        f.s.guideStart = (f.guideStart != null);
-        f.s.startConversation = (f.startConversation != null);
-        f.s.overlayCancel = (f.overlayCancel != null);
+        f.s.modelRowPresent = f.modelRow != null;
+        f.s.customTabPresent = f.customTab != null;
+        f.s.customTabSelected = f.customTab != null && isSelectedUp(f.customTab, 1);
+        f.s.targetOptionPresent = f.targetOption != null;
+        f.s.modelListScrollable = f.listScrollable != null;
+        f.s.addButtonPresent = f.addButton != null;
+        f.s.startConversation = f.startVoice != null;
+        f.s.guideStart = f.guideStart != null;
+        f.s.overlayCancel = f.overlayCancel != null;
     }
 
     @Override
@@ -139,91 +142,64 @@ public class QoderCallAccessibilityService extends AccessibilityService {
     }
 
     private void collect(AccessibilityNodeInfo node, Found f, int[] budget, int depth) {
-        if (node == null || budget[0]-- <= 0 || depth > 80) return;
+        if (node == null || budget[0]-- <= 0 || depth > 90) return;
 
+        String id = safeId(node);
         String text = norm(node.getText());
         String desc = norm(node.getContentDescription());
-        String viewId = norm(node.getViewIdResourceName());
         String label = !text.isEmpty() ? text : desc;
         String alt = !desc.isEmpty() ? desc : text;
         String combined = label + "|" + alt;
 
-        if ("结束语音对话".equals(label) || "结束语音对话".equals(alt)
-                || viewId.contains("realtimeVoice.endButton")) {
+        if (id.equals(ID_SHEET)) f.s.modelSheetOpen = true;
+        if (id.contains("realtimeVoice.endButton") || "结束语音对话".equals(label) || "结束语音对话".equals(alt)) {
             f.s.voiceActive = true;
         }
-        if (combined.contains("显示语音悬浮球？")
-                || label.startsWith("开启「显示在其他应用上层」权限")
+        if (combined.contains("显示语音悬浮球？") || label.startsWith("开启「显示在其他应用上层」权限")
                 || desc.startsWith("开启「显示在其他应用上层」权限")) {
             f.s.overlayPrompt = true;
         }
-        if (combined.contains("语音对话需要麦克风权限")) {
-            f.s.micPermissionPrompt = true;
-        }
+        if (combined.contains("语音对话需要麦克风权限")) f.s.micPermissionPrompt = true;
 
-        if ("相机".equals(label) || "相机".equals(alt)) f.hasCamera = true;
-        if ("文件".equals(label) || "文件".equals(alt)) f.hasFile = true;
-
-        // 顶部「云端」芯片被选中时，找同组旁边的电脑设备芯片（例如 Mac-Mini-New）切换
-        if (("云端".equals(label) || "云端".equals(alt)) && depth <= 14) {
-            AccessibilityNodeInfo cloudClickable = clickableSelfOrAncestor(node);
-            if (cloudClickable != null && isSelectedUp(cloudClickable, 2)) {
-                f.cloudChipSelected = true;
-                if (f.localChip == null) f.localChip = findSiblingChip(cloudClickable);
-            }
-        }
-        // 新建落地页若是「云端工作 / 连接电脑」标签，也一并兼容
-        if (("连接电脑".equals(label) || "连接电脑".equals(alt)) && f.localChip == null) {
-            f.localChip = clickableSelfOrAncestor(node);
-        }
-
-        // 左下角 + 按钮：优先无障碍文案「打开输入选项」，其次文本“+”或 addButton 标识
-        if (combined.contains("打开输入选项") || viewId.contains("composer.addButton")) {
+        if (id.equals(ID_CUSTOM_TAB) && f.customTab == null) f.customTab = node;
+        if (id.equals(ID_TARGET_OPTION) && f.targetOption == null) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.plusButton = c;
-        } else if ("+".equals(label) || "+".equals(alt)) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null && f.plusButtonFallback == null) f.plusButtonFallback = c;
+            f.targetOption = c != null ? c : node;
         }
-
-        // + 菜单里的「模型」、选项面板「选择模型」，或任务详情「模型」行
-        if (f.modelMenuItem == null
-                && ("模型".equals(label) || "模型".equals(alt)
-                    || "选择模型".equals(label) || "选择模型".equals(alt)
-                    || desc.contains("选择模型"))) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.modelMenuItem = c;
+        if (id.equals(ID_LIST) && node.isScrollable() && f.listScrollable == null) {
+            f.listScrollable = node;
         }
-
-        // 免费-自动-NEW 路由组目标
-        if (containsTargetModel(combined)) {
+        if (id.equals(ID_ROW) && f.modelRow == null) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) {
-                if (f.targetModelRow == null) f.targetModelRow = c;
-                f.s.modelChipMatches = true;
-            }
+            AccessibilityNodeInfo rowNode = c != null ? c : node;
+            f.modelRow = rowNode;
+            String rowText = collectSubtreeText(rowNode, new int[]{80}, 0);
+            String low = rowText.toLowerCase();
+            if (low.contains("免费-自动-new") || low.contains("group/new-1")) f.s.modelChipMatches = true;
         }
-
-        if (f.scrollable == null && node.isScrollable()) {
-            f.scrollable = node;
+        if (id.equals(ID_ADD) && f.addButton == null) {
+            f.addButton = clickableSelfOrAncestor(node);
         }
-
-        // 绿色实时语音钮：主标识 contentDescription「开始语音对话」，兼容「实时语音」及 realtimeVoiceButton 标签
-        boolean startByLabel = ("开始语音对话".equals(label) || "开始语音对话".equals(alt));
-        boolean startByFallback = ("实时语音".equals(label) || "实时语音".equals(alt))
-                || viewId.contains("realtimeVoiceButton");
-        if (f.startConversation == null && (startByLabel || startByFallback)) {
+        if ((id.equals(ID_START_VOICE) || "开始语音对话".equals(label) || "开始语音对话".equals(alt)) && f.startVoice == null) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.startConversation = c;
-        }
-
-        if (f.overlayCancel == null && ("暂不开启".equals(label) || "暂不开启".equals(alt))) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.overlayCancel = c;
+            if (c != null) f.startVoice = c;
         }
         if (f.guideStart == null && ("开始语音".equals(label) || "开始语音".equals(alt))) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
             if (c != null) f.guideStart = c;
+        }
+        if (f.overlayCancel == null && ("暂不开启".equals(label) || "暂不开启".equals(alt))) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null) f.overlayCancel = c;
+        }
+
+        // 顶部「云端」标签若被选中，找同组旁边的电脑设备标签切回本地
+        if (depth <= 14 && ("云端".equals(label) || "云端".equals(alt))) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null && isSelectedUp(c, 2)) {
+                f.cloudChipSelected = true;
+                if (f.localChip == null) f.localChip = findSiblingChip(c);
+            }
         }
 
         for (int i = 0; i < node.getChildCount(); i++) {
@@ -232,59 +208,20 @@ public class QoderCallAccessibilityService extends AccessibilityService {
         }
     }
 
-    /** 纯图标 + 按钮没有文字时，以底部绿色语音按钮为锚点找同一横排最左侧的小图标按钮。 */
-    private void assignPlusByGeometry(AccessibilityNodeInfo root, Found f) {
-        if (f.startConversation == null) return;
-        Rect anchor = new Rect();
-        try { f.startConversation.getBoundsInScreen(anchor); } catch (RuntimeException e) { return; }
-        if (anchor.width() <= 0 || anchor.height() <= 0) return;
-        float density = getResources().getDisplayMetrics().density;
-        int minSize = (int) (28 * density), maxSize = (int) (120 * density);
-        int tolY = Math.max(anchor.height(), (int) (48 * density));
-        int maxLeftX = (int) (getResources().getDisplayMetrics().widthPixels * 0.40f);
-
-        f.plusButton = bestSquareButton(root, anchor.centerY(), anchor.left, tolY, minSize, maxSize, maxLeftX, new int[]{1500}, 0);
-    }
-
-    private AccessibilityNodeInfo bestSquareButton(AccessibilityNodeInfo node, int anchorY, int anchorLeft,
-                                                   int tolY, int minSize, int maxSize, int maxLeftX,
-                                                   int[] budget, int depth) {
-        if (node == null || budget[0]-- <= 0 || depth > 80) return null;
-        AccessibilityNodeInfo best = null;
-        int bestLeft = Integer.MAX_VALUE;
-        Rect tmp = new Rect();
-        AccessibilityNodeInfo here = bestCandidate(node, anchorY, anchorLeft, tolY, minSize, maxSize, maxLeftX, tmp);
-        if (here != null) {
-            here.getBoundsInScreen(tmp);
-            best = here;
-            bestLeft = tmp.left;
-        }
+    private String collectSubtreeText(AccessibilityNodeInfo node, int[] budget, int depth) {
+        if (node == null || budget[0]-- <= 0 || depth > 12) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(node.getText() == null ? "" : node.getText().toString()).append(' ');
+        sb.append(node.getContentDescription() == null ? "" : node.getContentDescription().toString()).append(' ');
         for (int i = 0; i < node.getChildCount(); i++) {
-            AccessibilityNodeInfo sub = bestSquareButton(node.getChild(i), anchorY, anchorLeft, tolY, minSize, maxSize, maxLeftX, budget, depth + 1);
-            if (sub != null) {
-                Rect r = new Rect();
-                sub.getBoundsInScreen(r);
-                if (r.left < bestLeft) { bestLeft = r.left; best = sub; }
-            }
+            sb.append(collectSubtreeText(node.getChild(i), budget, depth + 1)).append(' ');
         }
-        return best;
+        return sb.toString();
     }
 
-    private AccessibilityNodeInfo bestCandidate(AccessibilityNodeInfo node, int anchorY, int anchorLeft,
-                                                int tolY, int minSize, int maxSize, int maxLeftX, Rect tmp) {
-        if (node == null) return null;
-        try {
-            if (!node.isClickable() || !node.isEnabled() || node.isEditable()) return null;
-            node.getBoundsInScreen(tmp);
-            int w = tmp.width(), h = tmp.height(), cy = tmp.centerY(), cx = tmp.centerX();
-            if (w < minSize || h < minSize || w > maxSize || h > maxSize) return null;
-            if (cx > maxLeftX || tmp.right >= anchorLeft) return null;
-            if (Math.abs(cy - anchorY) > tolY) return null;
-            if (w < h * 0.55f || w > h * 1.8f) return null;
-            return node;
-        } catch (RuntimeException e) {
-            return null;
-        }
+    private String safeId(AccessibilityNodeInfo node) {
+        try { return node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName(); }
+        catch (RuntimeException e) { return ""; }
     }
 
     private boolean isSelectedUp(AccessibilityNodeInfo node, int levels) {
@@ -323,12 +260,6 @@ public class QoderCallAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    private boolean containsTargetModel(String s) {
-        if (s == null || s.isEmpty()) return false;
-        String lower = s.toLowerCase();
-        return lower.contains("免费-自动-new") || lower.contains("group/new-1");
-    }
-
     private AccessibilityNodeInfo clickableSelfOrAncestor(AccessibilityNodeInfo node) {
         AccessibilityNodeInfo cur = node;
         for (int i = 0; i < 6 && cur != null; i++) {
@@ -339,21 +270,31 @@ public class QoderCallAccessibilityService extends AccessibilityService {
     }
 
     private boolean performClick(AccessibilityNodeInfo node) {
+        try { return node.isEnabled() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK); }
+        catch (RuntimeException e) { return false; }
+    }
+
+    private boolean performListScroll(AccessibilityNodeInfo listNode) {
+        if (listNode == null) return false;
         try {
-            return node.isEnabled() && node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (listNode.isScrollable() && listNode.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                return true;
+            }
+            Rect b = new Rect();
+            listNode.getBoundsInScreen(b);
+            if (b.width() < 20 || b.height() < 100) return false;
+            float cx = b.centerX();
+            float startY = b.bottom - 50f;
+            float endY = b.top + 50f;
+            Path p = new Path();
+            p.moveTo(cx, startY);
+            p.lineTo(cx, endY);
+            GestureDescription gd = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(p, 0L, 320L)).build();
+            return dispatchGesture(gd, null, null);
         } catch (RuntimeException e) {
             return false;
         }
-    }
-
-    private boolean performScroll(AccessibilityNodeInfo node) {
-        try {
-            if (node != null && node.isScrollable() && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
-                return true;
-            }
-        } catch (RuntimeException ignored) {
-        }
-        return false;
     }
 
     private static String norm(CharSequence cs) {
@@ -362,9 +303,7 @@ public class QoderCallAccessibilityService extends AccessibilityService {
     }
 
     private void safeToast(String msg) {
-        try {
-            Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
-        } catch (RuntimeException ignored) {
-        }
+        try { Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show(); }
+        catch (RuntimeException ignored) {}
     }
 }

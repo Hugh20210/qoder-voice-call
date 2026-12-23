@@ -1,8 +1,8 @@
 package com.hugh.qodercall;
 
 /**
- * v1.2 纯 Java 自动化决策器（匹配 Qoder CN 手机版真实首页布局）：
- * 本机设备确认 -> 左下角 + 菜单/模型项 -> 模型列表滚动选「免费-自动-NEW」-> 收起菜单 -> 点绿色语音钮。
+ * v1.3 纯 Java 决策器：基于真机确认的资源 ID（modelRow/modelSheet/custom/modelList/modelOption...）。
+ * 强制选中「免费-自动-NEW」(magpie/group/new-1) 并核对模型药丸文本后才点语音；找不到则失败终止。
  */
 public final class AutomationDecider {
     public static final long COMMAND_TTL_MS = 75_000L;
@@ -13,12 +13,12 @@ public final class AutomationDecider {
         DISMISS_OVERLAY,
         ALREADY_ACTIVE,
         CLICK_LOCAL_TAB,
-        OPEN_PLUS_MENU,
+        CLICK_ADD_BUTTON,
         OPEN_MODEL_SELECTOR,
+        CLICK_CUSTOM_MODEL_TAB,
         SELECT_TARGET_MODEL,
         SCROLL_MODEL_LIST,
         CLOSE_MODEL_SHEET,
-        CLOSE_PLUS_MENU,
         CLICK_START_CONVERSATION,
         CLICK_GUIDE_START,
         FAIL_TERMINAL
@@ -31,12 +31,14 @@ public final class AutomationDecider {
         public boolean guideStart;
         public boolean micPermissionPrompt;
         public boolean localTabSwitchNeeded;
-        public boolean plusButtonAvailable;
-        public boolean modelMenuItemAvailable;
-        public boolean targetModelRowPresent;
-        public boolean modelChipMatches;
+        public boolean modelSheetOpen;
+        public boolean customTabPresent;
+        public boolean customTabSelected;
+        public boolean targetOptionPresent;
         public boolean modelListScrollable;
-        public boolean plusMenuOpen;
+        public boolean modelRowPresent;
+        public boolean modelChipMatches;
+        public boolean addButtonPresent;
         public boolean startConversation;
     }
 
@@ -50,36 +52,38 @@ public final class AutomationDecider {
         }
     }
 
-    private boolean modelReady = false;
-    private long expectingModelSince = -1L;
-    private int failedModelCycles = 0;
-    private long lastModelOpenAt = Long.MIN_VALUE;
+    private boolean modelSelected = false;
+    private int openAttempts = 0;
+    private long sheetSince = 0L;
+    private long lastOpenAt = Long.MIN_VALUE;
+    private long lastCustomAt = Long.MIN_VALUE;
+    private long lastSelectAt = Long.MIN_VALUE;
     private long lastScrollAt = Long.MIN_VALUE;
     private int scrolls = 0;
-    private int plusOpenCount = 0;
-    private long lastPlusOpenAt = Long.MIN_VALUE;
-    private boolean menuBackDone = false;
+    private int addAttempts = 0;
+    private long lastAddAt = Long.MIN_VALUE;
     private long lastLocalAt = Long.MIN_VALUE;
     private long lastVoiceAt = Long.MIN_VALUE;
     private long lastGuideAt = Long.MIN_VALUE;
     private long lastOverlayAt = Long.MIN_VALUE;
-    private long lastBackSheetAt = Long.MIN_VALUE;
+    private long lastCloseAt = Long.MIN_VALUE;
 
     public void resetForNewCommand() {
-        modelReady = false;
-        expectingModelSince = -1L;
-        failedModelCycles = 0;
-        lastModelOpenAt = Long.MIN_VALUE;
+        modelSelected = false;
+        openAttempts = 0;
+        sheetSince = 0L;
+        lastOpenAt = Long.MIN_VALUE;
+        lastCustomAt = Long.MIN_VALUE;
+        lastSelectAt = Long.MIN_VALUE;
         lastScrollAt = Long.MIN_VALUE;
         scrolls = 0;
-        plusOpenCount = 0;
-        lastPlusOpenAt = Long.MIN_VALUE;
-        menuBackDone = false;
+        addAttempts = 0;
+        lastAddAt = Long.MIN_VALUE;
         lastLocalAt = Long.MIN_VALUE;
         lastVoiceAt = Long.MIN_VALUE;
         lastGuideAt = Long.MIN_VALUE;
         lastOverlayAt = Long.MIN_VALUE;
-        lastBackSheetAt = Long.MIN_VALUE;
+        lastCloseAt = Long.MIN_VALUE;
     }
 
     public Decision decide(Signals s, long now) {
@@ -95,8 +99,6 @@ public final class AutomationDecider {
         if (s.guideStart) {
             return throttled(Action.CLICK_GUIDE_START, 2200L, lastGuideAt, now);
         }
-
-        // 顶部若选中了“云端”，先切到旁边的电脑设备标签
         if (s.localTabSwitchNeeded) {
             if (lastLocalAt == Long.MIN_VALUE || now - lastLocalAt >= 3000L) {
                 return new Decision(Action.CLICK_LOCAL_TAB, false);
@@ -104,53 +106,52 @@ public final class AutomationDecider {
             return new Decision(Action.NONE, false);
         }
 
-        boolean ready = modelReady || (s.modelChipMatches && expectingModelSince < 0L);
-
-        // 目标模型已就绪：先收起可能残留的 + 菜单，再点绿色语音按钮
-        if (expectingModelSince < 0L && ready) {
-            if (s.plusMenuOpen && !menuBackDone) {
-                return new Decision(Action.CLOSE_PLUS_MENU, false);
+        // 模型弹窗打开中：点目标选项 -> 切「自定义」标签 -> 滚动加载 -> 超时关弹窗重试
+        if (s.modelSheetOpen) {
+            if (s.targetOptionPresent) {
+                return throttled(Action.SELECT_TARGET_MODEL, 2200L, lastSelectAt, now);
             }
-            if (s.startConversation) {
-                if (lastVoiceAt == Long.MIN_VALUE || now - lastVoiceAt >= 5000L) {
-                    return new Decision(Action.CLICK_START_CONVERSATION, false);
+            if (s.customTabPresent && !s.customTabSelected) {
+                if (lastCustomAt == Long.MIN_VALUE || now - lastCustomAt >= 2000L) {
+                    return new Decision(Action.CLICK_CUSTOM_MODEL_TAB, false);
                 }
+                return new Decision(Action.NONE, false);
             }
-            return new Decision(Action.NONE, false);
-        }
-
-        // 正在模型选择列表中：优先点目标行，找不到则滚动列表加载更多
-        if (expectingModelSince > 0L) {
-            if (s.targetModelRowPresent) {
-                return new Decision(Action.SELECT_TARGET_MODEL, false);
-            }
-            if (now - expectingModelSince > 16000L) {
-                if (lastBackSheetAt == Long.MIN_VALUE || now - lastBackSheetAt >= 2000L) {
+            if (sheetSince > 0L && now - sheetSince > 15000L) {
+                if (lastCloseAt == Long.MIN_VALUE || now - lastCloseAt >= 2500L) {
                     return new Decision(Action.CLOSE_MODEL_SHEET, false);
                 }
                 return new Decision(Action.NONE, false);
             }
-            if (now - expectingModelSince > 1200L && s.modelListScrollable
-                    && (lastScrollAt == Long.MIN_VALUE || now - lastScrollAt >= 1300L) && scrolls < 10) {
+            if (sheetSince > 0L && now - sheetSince > 1200L && s.modelListScrollable
+                    && scrolls < 12 && (lastScrollAt == Long.MIN_VALUE || now - lastScrollAt >= 1300L)) {
                 return new Decision(Action.SCROLL_MODEL_LIST, false);
             }
             return new Decision(Action.NONE, false);
         }
 
-        // 尚未选中目标模型：优先点菜单/面板里现成的「模型 / 选择模型」项，否则点左下角 + 打开菜单
-        if (failedModelCycles >= 2) {
-            return new Decision(Action.FAIL_TERMINAL, true);
+        // 弹窗未打开：模型已核对为免费自动组才允许点绿色语音按钮
+        boolean ready = modelSelected || s.modelChipMatches;
+        if (ready) {
+            if (s.startConversation && (lastVoiceAt == Long.MIN_VALUE || now - lastVoiceAt >= 5000L)) {
+                return new Decision(Action.CLICK_START_CONVERSATION, false);
+            }
+            return new Decision(Action.NONE, false);
         }
-        if (s.modelMenuItemAvailable) {
-            if (lastModelOpenAt == Long.MIN_VALUE || now - lastModelOpenAt >= 3000L) {
+
+        // 尚未选中目标模型：优先打开 modelRow，若首页模型药丸未显示则先点一次 + 展开草稿底栏
+        if (s.modelRowPresent) {
+            if (openAttempts >= 3) {
+                return new Decision(Action.FAIL_TERMINAL, true);
+            }
+            if (lastOpenAt == Long.MIN_VALUE || now - lastOpenAt >= 3000L) {
                 return new Decision(Action.OPEN_MODEL_SELECTOR, false);
             }
             return new Decision(Action.NONE, false);
         }
-        if (s.plusButtonAvailable && plusOpenCount < 4) {
-            if (lastPlusOpenAt == Long.MIN_VALUE || now - lastPlusOpenAt >= 3000L) {
-                return new Decision(Action.OPEN_PLUS_MENU, false);
-            }
+        if (s.addButtonPresent && addAttempts < 3
+                && (lastAddAt == Long.MIN_VALUE || now - lastAddAt >= 3000L)) {
+            return new Decision(Action.CLICK_ADD_BUTTON, false);
         }
         return new Decision(Action.NONE, false);
     }
@@ -159,26 +160,24 @@ public final class AutomationDecider {
         switch (action) {
             case DISMISS_OVERLAY: lastOverlayAt = now; break;
             case CLICK_LOCAL_TAB: lastLocalAt = now; break;
-            case OPEN_PLUS_MENU: plusOpenCount++; lastPlusOpenAt = now; break;
+            case CLICK_ADD_BUTTON: addAttempts++; lastAddAt = now; break;
             case OPEN_MODEL_SELECTOR:
-                expectingModelSince = now;
-                lastModelOpenAt = now;
+                openAttempts++;
+                lastOpenAt = now;
+                sheetSince = now;
                 scrolls = 0;
                 break;
+            case CLICK_CUSTOM_MODEL_TAB: lastCustomAt = now; break;
             case SELECT_TARGET_MODEL:
-                modelReady = true;
-                expectingModelSince = -1L;
-                failedModelCycles = 0;
-                menuBackDone = false;
+                modelSelected = true;
+                lastSelectAt = now;
                 break;
             case SCROLL_MODEL_LIST: lastScrollAt = now; scrolls++; break;
             case CLOSE_MODEL_SHEET:
-                expectingModelSince = -1L;
-                failedModelCycles++;
-                lastModelOpenAt = now;
-                lastBackSheetAt = now;
+                sheetSince = 0L;
+                lastCloseAt = now;
+                lastOpenAt = now;
                 break;
-            case CLOSE_PLUS_MENU: menuBackDone = true; break;
             case CLICK_START_CONVERSATION: lastVoiceAt = now; break;
             case CLICK_GUIDE_START: lastGuideAt = now; break;
             default: break;
