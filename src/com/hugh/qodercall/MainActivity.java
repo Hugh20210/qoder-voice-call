@@ -140,7 +140,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView desc = new TextView(this);
-        desc.setText("v1.1.0 · 强制本机 + 免费自动模型\n\n点一下本图标，自动连接电脑本地环境、把任务模型切到「免费-自动-NEW」，再点击「开始语音对话」。切不到目标模型时会停在语音前，不拿 Auto 代跑。\n\n只需首次开启一次无障碍权限：在列表找到「Qoder 语音自动接通」，打开开关并确认系统提示，返回本页就会自动拨打。\n\n本应用自身不联网、不录音；首次进入 Qoder 如需登录或允许麦克风权限，请手动完成一次。");
+        desc.setText("v1.2.0 · 强制本机 + 免费自动模型\n\n适配 Qoder CN 当前首页：点 + 菜单 → 模型 → 选中「免费-自动-NEW」，再点右下角绿色语音按钮。切不到目标模型时会停在语音前，不拿 Auto 代跑。\n\n只需首次开启一次无障碍权限：在列表找到「Qoder 语音自动接通」，打开开关并确认系统提示，返回本页就会自动拨打。\n\n本应用自身不联网、不录音；首次进入 Qoder 如需登录或允许麦克风权限，请手动完成一次。");
         desc.setTextSize(15);
         desc.setTextColor(Color.rgb(75, 90, 82));
         desc.setLineSpacing(0, 1.3f);

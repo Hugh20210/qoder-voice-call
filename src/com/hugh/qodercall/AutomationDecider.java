@@ -1,8 +1,8 @@
 package com.hugh.qodercall;
 
 /**
- * v1.1 纯 Java 自动化决策器：强制「本机环境 + 免费自动路由组」完成后才允许进入语音。
- * 不依赖 Android API，方便在 JVM 上做全流程单元测试。
+ * v1.2 纯 Java 自动化决策器（匹配 Qoder CN 手机版真实首页布局）：
+ * 本机设备确认 -> 左下角 + 菜单/模型项 -> 模型列表滚动选「免费-自动-NEW」-> 收起菜单 -> 点绿色语音钮。
  */
 public final class AutomationDecider {
     public static final long COMMAND_TTL_MS = 75_000L;
@@ -12,11 +12,13 @@ public final class AutomationDecider {
         WAIT_FOR_PERMISSION,
         DISMISS_OVERLAY,
         ALREADY_ACTIVE,
-        CLICK_NEW_TASK,
         CLICK_LOCAL_TAB,
+        OPEN_PLUS_MENU,
         OPEN_MODEL_SELECTOR,
         SELECT_TARGET_MODEL,
+        SCROLL_MODEL_LIST,
         CLOSE_MODEL_SHEET,
+        CLOSE_PLUS_MENU,
         CLICK_START_CONVERSATION,
         CLICK_GUIDE_START,
         FAIL_TERMINAL
@@ -27,16 +29,15 @@ public final class AutomationDecider {
         public boolean overlayCancel;
         public boolean voiceActive;
         public boolean guideStart;
-        public boolean startConversation;
         public boolean micPermissionPrompt;
-        public boolean onNewTaskPage;
-        public boolean localTabAvailable;
-        public boolean localTabSelected;
-        public boolean cloudEvidence;
-        public boolean modelChipMatches;
+        public boolean localTabSwitchNeeded;
+        public boolean plusButtonAvailable;
+        public boolean modelMenuItemAvailable;
         public boolean targetModelRowPresent;
-        public boolean modelSelectorAvailable;
-        public boolean newTaskAvailable;
+        public boolean modelChipMatches;
+        public boolean modelListScrollable;
+        public boolean plusMenuOpen;
+        public boolean startConversation;
     }
 
     public static final class Decision {
@@ -49,34 +50,36 @@ public final class AutomationDecider {
         }
     }
 
-    private int localClicks = 0;
-    private long lastLocalClickAt = Long.MIN_VALUE;
-    private int newTaskTries = 0;
-    private long lastNewTaskAt = Long.MIN_VALUE;
-    private int modelOpenAttempts = 0;
-    private long lastOpenModelAt = Long.MIN_VALUE;
-    private long awaitingModelSince = -1L;
-    private long lastCloseAt = Long.MIN_VALUE;
-    private long lastStartVoiceAt = Long.MIN_VALUE;
+    private boolean modelReady = false;
+    private long expectingModelSince = -1L;
+    private int failedModelCycles = 0;
+    private long lastModelOpenAt = Long.MIN_VALUE;
+    private long lastScrollAt = Long.MIN_VALUE;
+    private int scrolls = 0;
+    private int plusOpenCount = 0;
+    private long lastPlusOpenAt = Long.MIN_VALUE;
+    private boolean menuBackDone = false;
+    private long lastLocalAt = Long.MIN_VALUE;
+    private long lastVoiceAt = Long.MIN_VALUE;
     private long lastGuideAt = Long.MIN_VALUE;
     private long lastOverlayAt = Long.MIN_VALUE;
-    private boolean modelReady = false;
-    private boolean preferNewTask = false;
+    private long lastBackSheetAt = Long.MIN_VALUE;
 
     public void resetForNewCommand() {
-        localClicks = 0;
-        lastLocalClickAt = Long.MIN_VALUE;
-        newTaskTries = 0;
-        lastNewTaskAt = Long.MIN_VALUE;
-        modelOpenAttempts = 0;
-        lastOpenModelAt = Long.MIN_VALUE;
-        awaitingModelSince = -1L;
-        lastCloseAt = Long.MIN_VALUE;
-        lastStartVoiceAt = Long.MIN_VALUE;
+        modelReady = false;
+        expectingModelSince = -1L;
+        failedModelCycles = 0;
+        lastModelOpenAt = Long.MIN_VALUE;
+        lastScrollAt = Long.MIN_VALUE;
+        scrolls = 0;
+        plusOpenCount = 0;
+        lastPlusOpenAt = Long.MIN_VALUE;
+        menuBackDone = false;
+        lastLocalAt = Long.MIN_VALUE;
+        lastVoiceAt = Long.MIN_VALUE;
         lastGuideAt = Long.MIN_VALUE;
         lastOverlayAt = Long.MIN_VALUE;
-        modelReady = false;
-        preferNewTask = false;
+        lastBackSheetAt = Long.MIN_VALUE;
     }
 
     public Decision decide(Signals s, long now) {
@@ -86,71 +89,67 @@ public final class AutomationDecider {
         if (s.voiceActive) {
             return new Decision(Action.ALREADY_ACTIVE, true);
         }
-        // 首次麦克风权限必须用户在 Qoder 系统弹窗里亲手允许
         if (s.micPermissionPrompt) {
             return new Decision(Action.WAIT_FOR_PERMISSION, false);
         }
-        // 首次语音引导只会在我们点过开始语音后出现
         if (s.guideStart) {
             return throttled(Action.CLICK_GUIDE_START, 2200L, lastGuideAt, now);
         }
 
-        // 在旧会话里找不到本地外挂模型时，退回“新建任务”页去切本机环境
-        if (preferNewTask && !s.onNewTaskPage && s.newTaskAvailable) {
-            if (lastNewTaskAt == Long.MIN_VALUE || now - lastNewTaskAt >= 3000L) {
-                return new Decision(Action.CLICK_NEW_TASK, false);
+        // 顶部若选中了“云端”，先切到旁边的电脑设备标签
+        if (s.localTabSwitchNeeded) {
+            if (lastLocalAt == Long.MIN_VALUE || now - lastLocalAt >= 3000L) {
+                return new Decision(Action.CLICK_LOCAL_TAB, false);
             }
             return new Decision(Action.NONE, false);
         }
 
-        boolean inComposer = s.startConversation;
-        // 既不在新建任务落地页，也不在已有会话输入页：先点一次“新建任务”
-        if (!s.onNewTaskPage && !inComposer) {
-            if (s.newTaskAvailable && newTaskTries < 3
-                    && (lastNewTaskAt == Long.MIN_VALUE || now - lastNewTaskAt >= 3000L)) {
-                return new Decision(Action.CLICK_NEW_TASK, false);
-            }
-            return new Decision(Action.NONE, false);
-        }
+        boolean ready = modelReady || (s.modelChipMatches && expectingModelSince < 0L);
 
-        // 新建任务落地页：强制切到「连接电脑」本地环境，不留在云端工作
-        boolean localOk = true;
-        if (s.onNewTaskPage && s.localTabAvailable) {
-            localOk = !s.cloudEvidence && (s.localTabSelected || localClicks > 0);
-            if (!localOk) {
-                if (now - lastLocalClickAt >= 3500L || lastLocalClickAt == Long.MIN_VALUE) {
-                    return new Decision(Action.CLICK_LOCAL_TAB, false);
+        // 目标模型已就绪：先收起可能残留的 + 菜单，再点绿色语音按钮
+        if (expectingModelSince < 0L && ready) {
+            if (s.plusMenuOpen && !menuBackDone) {
+                return new Decision(Action.CLOSE_PLUS_MENU, false);
+            }
+            if (s.startConversation) {
+                if (lastVoiceAt == Long.MIN_VALUE || now - lastVoiceAt >= 5000L) {
+                    return new Decision(Action.CLICK_START_CONVERSATION, false);
                 }
-                return new Decision(Action.NONE, false);
             }
+            return new Decision(Action.NONE, false);
         }
 
-        // 正在等待模型弹窗：只点“免费-自动-NEW”那一行，不点别的模型
-        if (awaitingModelSince > 0L) {
+        // 正在模型选择列表中：优先点目标行，找不到则滚动列表加载更多
+        if (expectingModelSince > 0L) {
             if (s.targetModelRowPresent) {
                 return new Decision(Action.SELECT_TARGET_MODEL, false);
             }
-            if (now - awaitingModelSince > 9000L) {
-                return new Decision(Action.CLOSE_MODEL_SHEET, false);
+            if (now - expectingModelSince > 16000L) {
+                if (lastBackSheetAt == Long.MIN_VALUE || now - lastBackSheetAt >= 2000L) {
+                    return new Decision(Action.CLOSE_MODEL_SHEET, false);
+                }
+                return new Decision(Action.NONE, false);
+            }
+            if (now - expectingModelSince > 1200L && s.modelListScrollable
+                    && (lastScrollAt == Long.MIN_VALUE || now - lastScrollAt >= 1300L) && scrolls < 10) {
+                return new Decision(Action.SCROLL_MODEL_LIST, false);
             }
             return new Decision(Action.NONE, false);
         }
 
-        boolean ready = modelReady || s.modelChipMatches;
-        if (ready) {
-            if (inComposer && (lastStartVoiceAt == Long.MIN_VALUE || now - lastStartVoiceAt >= 5000L)) {
-                return new Decision(Action.CLICK_START_CONVERSATION, false);
-            }
-            return new Decision(Action.NONE, false);
+        // 尚未选中目标模型：优先点菜单/面板里现成的「模型 / 选择模型」项，否则点左下角 + 打开菜单
+        if (failedModelCycles >= 2) {
+            return new Decision(Action.FAIL_TERMINAL, true);
         }
-
-        // 尚未选中外挂模型：打开模型选择器，最多给 3 次尝试机会；绝不带着 Auto 进语音
-        if (s.modelSelectorAvailable) {
-            if (modelOpenAttempts >= 3) {
-                return new Decision(Action.FAIL_TERMINAL, true);
-            }
-            if (lastOpenModelAt == Long.MIN_VALUE || now - lastOpenModelAt >= 5000L) {
+        if (s.modelMenuItemAvailable) {
+            if (lastModelOpenAt == Long.MIN_VALUE || now - lastModelOpenAt >= 3000L) {
                 return new Decision(Action.OPEN_MODEL_SELECTOR, false);
+            }
+            return new Decision(Action.NONE, false);
+        }
+        if (s.plusButtonAvailable && plusOpenCount < 4) {
+            if (lastPlusOpenAt == Long.MIN_VALUE || now - lastPlusOpenAt >= 3000L) {
+                return new Decision(Action.OPEN_PLUS_MENU, false);
             }
         }
         return new Decision(Action.NONE, false);
@@ -159,33 +158,28 @@ public final class AutomationDecider {
     public void markExecuted(Action action, long now) {
         switch (action) {
             case DISMISS_OVERLAY: lastOverlayAt = now; break;
-            case CLICK_NEW_TASK:
-                newTaskTries++;
-                lastNewTaskAt = now;
-                preferNewTask = false;
-                modelOpenAttempts = 0;
-                awaitingModelSince = -1L;
-                modelReady = false;
-                break;
-            case CLICK_LOCAL_TAB: localClicks++; lastLocalClickAt = now; break;
+            case CLICK_LOCAL_TAB: lastLocalAt = now; break;
+            case OPEN_PLUS_MENU: plusOpenCount++; lastPlusOpenAt = now; break;
             case OPEN_MODEL_SELECTOR:
-                modelOpenAttempts++;
-                lastOpenModelAt = now;
-                awaitingModelSince = now;
+                expectingModelSince = now;
+                lastModelOpenAt = now;
+                scrolls = 0;
                 break;
             case SELECT_TARGET_MODEL:
                 modelReady = true;
-                awaitingModelSince = -1L;
-                lastOpenModelAt = now;
+                expectingModelSince = -1L;
+                failedModelCycles = 0;
+                menuBackDone = false;
                 break;
+            case SCROLL_MODEL_LIST: lastScrollAt = now; scrolls++; break;
             case CLOSE_MODEL_SHEET:
-                awaitingModelSince = -1L;
-                preferNewTask = true;
-                lastCloseAt = now;
-                lastOpenModelAt = now;
-                modelOpenAttempts++;
+                expectingModelSince = -1L;
+                failedModelCycles++;
+                lastModelOpenAt = now;
+                lastBackSheetAt = now;
                 break;
-            case CLICK_START_CONVERSATION: lastStartVoiceAt = now; break;
+            case CLOSE_PLUS_MENU: menuBackDone = true; break;
+            case CLICK_START_CONVERSATION: lastVoiceAt = now; break;
             case CLICK_GUIDE_START: lastGuideAt = now; break;
             default: break;
         }

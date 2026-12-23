@@ -2,6 +2,7 @@ package com.hugh.qodercall;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -18,14 +19,18 @@ public class QoderCallAccessibilityService extends AccessibilityService {
 
     private static final class Found {
         final AutomationDecider.Signals s = new AutomationDecider.Signals();
-        AccessibilityNodeInfo localTab;
-        AccessibilityNodeInfo newTask;
-        AccessibilityNodeInfo modelSelector;
+        AccessibilityNodeInfo localChip;
+        AccessibilityNodeInfo plusButton;
+        AccessibilityNodeInfo plusButtonFallback;
+        AccessibilityNodeInfo modelMenuItem;
         AccessibilityNodeInfo targetModelRow;
+        AccessibilityNodeInfo scrollable;
         AccessibilityNodeInfo guideStart;
         AccessibilityNodeInfo startConversation;
         AccessibilityNodeInfo overlayCancel;
-        boolean chooserMode = false;
+        boolean cloudChipSelected = false;
+        boolean hasCamera = false;
+        boolean hasFile = false;
     }
 
     @Override
@@ -42,7 +47,7 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
             if (!timeoutNotified) {
                 timeoutNotified = true;
-                safeToast("未能在「本机 + 免费-自动-NEW」下进入语音，已停止操作（未改用 Auto）。请检查电脑远程控制与模型列表后重试。");
+                safeToast("未能在「本机 + 免费-自动-NEW」下进入语音，已停止操作（未改用 Auto）。请检查电脑远程控制后重试。");
             }
             return;
         }
@@ -62,8 +67,9 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             CharSequence pkg = root.getPackageName();
             if (pkg != null && !QODER_CN_PKG.contentEquals(pkg)) return;
             Found f = new Found();
-            int[] budget = new int[]{1400};
+            int[] budget = new int[]{1500};
             collect(root, f, budget, 0);
+            if (f.plusButton == null) assignPlusByGeometry(root, f);
             finalizeSignals(f);
 
             AutomationDecider.Decision d = decider.decide(f.s, now);
@@ -74,23 +80,32 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             }
             if (d.action == AutomationDecider.Action.FAIL_TERMINAL) {
                 prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
-                safeToast("未找到可选的「免费-自动-NEW」模型，已停在语音前（未用 Auto 代跑）。请确认连接的是本机电脑而非云端。");
+                safeToast("未找到可选的「免费-自动-NEW」模型，已停在语音前（未用 Auto 代跑）。请确认顶部选中的是本机电脑。");
                 return;
             }
 
-            if (d.action == AutomationDecider.Action.CLOSE_MODEL_SHEET) {
+            if (d.action == AutomationDecider.Action.CLOSE_MODEL_SHEET
+                    || d.action == AutomationDecider.Action.CLOSE_PLUS_MENU) {
                 if (performGlobalAction(GLOBAL_ACTION_BACK)) {
                     decider.markExecuted(d.action, now);
-                    Log.i(TAG, "Closed model sheet after target row timeout.");
+                    Log.i(TAG, "Executed back action: " + d.action);
+                }
+                return;
+            }
+
+            if (d.action == AutomationDecider.Action.SCROLL_MODEL_LIST) {
+                if (performScroll(f.scrollable)) {
+                    decider.markExecuted(d.action, now);
+                    Log.i(TAG, "Scrolled model list looking for target model.");
                 }
                 return;
             }
 
             AccessibilityNodeInfo target = null;
             switch (d.action) {
-                case CLICK_NEW_TASK: target = f.newTask; break;
-                case CLICK_LOCAL_TAB: target = f.localTab; break;
-                case OPEN_MODEL_SELECTOR: target = f.modelSelector; break;
+                case CLICK_LOCAL_TAB: target = f.localChip; break;
+                case OPEN_PLUS_MENU: target = f.plusButton != null ? f.plusButton : f.plusButtonFallback; break;
+                case OPEN_MODEL_SELECTOR: target = f.modelMenuItem; break;
                 case SELECT_TARGET_MODEL: target = f.targetModelRow; break;
                 case CLICK_GUIDE_START: target = f.guideStart; break;
                 case CLICK_START_CONVERSATION: target = f.startConversation; break;
@@ -107,13 +122,15 @@ public class QoderCallAccessibilityService extends AccessibilityService {
     }
 
     private void finalizeSignals(Found f) {
-        f.s.overlayCancel = f.overlayCancel != null;
-        f.s.guideStart = f.guideStart != null;
-        f.s.startConversation = f.startConversation != null;
-        f.s.newTaskAvailable = f.newTask != null;
-        f.s.modelSelectorAvailable = f.modelSelector != null;
-        f.s.localTabAvailable = f.localTab != null;
-        f.s.targetModelRowPresent = f.targetModelRow != null;
+        f.s.localTabSwitchNeeded = f.cloudChipSelected && f.localChip != null;
+        f.s.plusButtonAvailable = (f.plusButton != null || f.plusButtonFallback != null);
+        f.s.modelMenuItemAvailable = (f.modelMenuItem != null);
+        f.s.targetModelRowPresent = (f.targetModelRow != null);
+        f.s.modelListScrollable = (f.scrollable != null);
+        f.s.plusMenuOpen = f.hasCamera && f.hasFile;
+        f.s.guideStart = (f.guideStart != null);
+        f.s.startConversation = (f.startConversation != null);
+        f.s.overlayCancel = (f.overlayCancel != null);
     }
 
     @Override
@@ -126,63 +143,78 @@ public class QoderCallAccessibilityService extends AccessibilityService {
 
         String text = norm(node.getText());
         String desc = norm(node.getContentDescription());
+        String viewId = norm(node.getViewIdResourceName());
         String label = !text.isEmpty() ? text : desc;
         String alt = !desc.isEmpty() ? desc : text;
-        boolean hasLocal = label.equals("本地") || alt.equals("本地");
-        boolean hasConnectPc = label.equals("连接电脑") || alt.equals("连接电脑");
-        boolean hasCloudTab = label.equals("云端工作") || alt.equals("云端工作");
+        String combined = label + "|" + alt;
 
-        if ("结束语音对话".equals(label) || "结束语音对话".equals(alt)) {
+        if ("结束语音对话".equals(label) || "结束语音对话".equals(alt)
+                || viewId.contains("realtimeVoice.endButton")) {
             f.s.voiceActive = true;
         }
-        if (label.contains("显示语音悬浮球？") || desc.contains("显示语音悬浮球？")
+        if (combined.contains("显示语音悬浮球？")
                 || label.startsWith("开启「显示在其他应用上层」权限")
                 || desc.startsWith("开启「显示在其他应用上层」权限")) {
             f.s.overlayPrompt = true;
         }
-        if (label.contains("语音对话需要麦克风权限") || desc.contains("语音对话需要麦克风权限")) {
+        if (combined.contains("语音对话需要麦克风权限")) {
             f.s.micPermissionPrompt = true;
         }
 
-        // 新建任务落地页特征：连接电脑/云端工作切换标签，或新建页输入框提示
-        if (hasConnectPc || hasCloudTab || label.contains("描述你的任务...") || desc.contains("描述你的任务...")) {
-            f.s.onNewTaskPage = true;
-        }
-        // 云端工作当前态证据：顶部云端标签被选中，或页面出现云端专属提示/副标题
-        if (label.contains("在云端听候你的派遣") || label.contains("从这里发起你的云端任务")
-                || desc.contains("在云端听候你的派遣") || desc.contains("从这里发起你的云端任务")) {
-            f.s.cloudEvidence = true;
-        }
+        if ("相机".equals(label) || "相机".equals(alt)) f.hasCamera = true;
+        if ("文件".equals(label) || "文件".equals(alt)) f.hasFile = true;
 
-        // 本地标签：优先「连接电脑」；若处于「选择环境」弹窗则认精确「本地」
-        if (hasConnectPc && f.localTab == null) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) {
-                f.localTab = c;
-                if (c.isSelected() || (c.getParent() != null && c.getParent().isSelected())) f.s.localTabSelected = true;
+        // 顶部「云端」芯片被选中时，找同组旁边的电脑设备芯片（例如 Mac-Mini-New）切换
+        if (("云端".equals(label) || "云端".equals(alt)) && depth <= 14) {
+            AccessibilityNodeInfo cloudClickable = clickableSelfOrAncestor(node);
+            if (cloudClickable != null && isSelectedUp(cloudClickable, 2)) {
+                f.cloudChipSelected = true;
+                if (f.localChip == null) f.localChip = findSiblingChip(cloudClickable);
             }
         }
-        if (hasCloudTab) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null && (c.isSelected() || (c.getParent() != null && c.getParent().isSelected()))) {
-                f.s.cloudEvidence = true;
-            }
+        // 新建落地页若是「云端工作 / 连接电脑」标签，也一并兼容
+        if (("连接电脑".equals(label) || "连接电脑".equals(alt)) && f.localChip == null) {
+            f.localChip = clickableSelfOrAncestor(node);
         }
 
-        // 模型选择器：精确文本或 contentDescription「选择模型」
-        if (f.modelSelector == null && ("选择模型".equals(label) || "选择模型".equals(alt)
-                || desc.contains("选择模型") || label.contains("选择模型"))) {
+        // 左下角 + 按钮：优先无障碍文案「打开输入选项」，其次文本“+”或 addButton 标识
+        if (combined.contains("打开输入选项") || viewId.contains("composer.addButton")) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.modelSelector = c;
+            if (c != null) f.plusButton = c;
+        } else if ("+".equals(label) || "+".equals(alt)) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null && f.plusButtonFallback == null) f.plusButtonFallback = c;
         }
 
-        // 目标免费自动路由组（显示名“免费-自动-NEW · routing group”或原始 group/new-1）
-        if (containsTargetModel(label) || containsTargetModel(alt)) {
+        // + 菜单里的「模型」、选项面板「选择模型」，或任务详情「模型」行
+        if (f.modelMenuItem == null
+                && ("模型".equals(label) || "模型".equals(alt)
+                    || "选择模型".equals(label) || "选择模型".equals(alt)
+                    || desc.contains("选择模型"))) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null) f.modelMenuItem = c;
+        }
+
+        // 免费-自动-NEW 路由组目标
+        if (containsTargetModel(combined)) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
             if (c != null) {
-                f.targetModelRow = c; // 若模型弹窗处于打开状态，作为待点行；否则代表当前模型 chip 已匹配
+                if (f.targetModelRow == null) f.targetModelRow = c;
                 f.s.modelChipMatches = true;
             }
+        }
+
+        if (f.scrollable == null && node.isScrollable()) {
+            f.scrollable = node;
+        }
+
+        // 绿色实时语音钮：主标识 contentDescription「开始语音对话」，兼容「实时语音」及 realtimeVoiceButton 标签
+        boolean startByLabel = ("开始语音对话".equals(label) || "开始语音对话".equals(alt));
+        boolean startByFallback = ("实时语音".equals(label) || "实时语音".equals(alt))
+                || viewId.contains("realtimeVoiceButton");
+        if (f.startConversation == null && (startByLabel || startByFallback)) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null) f.startConversation = c;
         }
 
         if (f.overlayCancel == null && ("暂不开启".equals(label) || "暂不开启".equals(alt))) {
@@ -193,20 +225,102 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
             if (c != null) f.guideStart = c;
         }
-        if (f.startConversation == null
-                && ("开始语音对话".equals(label) || "开始语音对话".equals(alt))) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.startConversation = c;
-        }
-        if (f.newTask == null && ("新建任务".equals(label) || "新建任务".equals(alt))) {
-            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
-            if (c != null) f.newTask = c;
-        }
 
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) collect(child, f, budget, depth + 1);
         }
+    }
+
+    /** 纯图标 + 按钮没有文字时，以底部绿色语音按钮为锚点找同一横排最左侧的小图标按钮。 */
+    private void assignPlusByGeometry(AccessibilityNodeInfo root, Found f) {
+        if (f.startConversation == null) return;
+        Rect anchor = new Rect();
+        try { f.startConversation.getBoundsInScreen(anchor); } catch (RuntimeException e) { return; }
+        if (anchor.width() <= 0 || anchor.height() <= 0) return;
+        float density = getResources().getDisplayMetrics().density;
+        int minSize = (int) (28 * density), maxSize = (int) (120 * density);
+        int tolY = Math.max(anchor.height(), (int) (48 * density));
+        int maxLeftX = (int) (getResources().getDisplayMetrics().widthPixels * 0.40f);
+
+        f.plusButton = bestSquareButton(root, anchor.centerY(), anchor.left, tolY, minSize, maxSize, maxLeftX, new int[]{1500}, 0);
+    }
+
+    private AccessibilityNodeInfo bestSquareButton(AccessibilityNodeInfo node, int anchorY, int anchorLeft,
+                                                   int tolY, int minSize, int maxSize, int maxLeftX,
+                                                   int[] budget, int depth) {
+        if (node == null || budget[0]-- <= 0 || depth > 80) return null;
+        AccessibilityNodeInfo best = null;
+        int bestLeft = Integer.MAX_VALUE;
+        Rect tmp = new Rect();
+        AccessibilityNodeInfo here = bestCandidate(node, anchorY, anchorLeft, tolY, minSize, maxSize, maxLeftX, tmp);
+        if (here != null) {
+            here.getBoundsInScreen(tmp);
+            best = here;
+            bestLeft = tmp.left;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo sub = bestSquareButton(node.getChild(i), anchorY, anchorLeft, tolY, minSize, maxSize, maxLeftX, budget, depth + 1);
+            if (sub != null) {
+                Rect r = new Rect();
+                sub.getBoundsInScreen(r);
+                if (r.left < bestLeft) { bestLeft = r.left; best = sub; }
+            }
+        }
+        return best;
+    }
+
+    private AccessibilityNodeInfo bestCandidate(AccessibilityNodeInfo node, int anchorY, int anchorLeft,
+                                                int tolY, int minSize, int maxSize, int maxLeftX, Rect tmp) {
+        if (node == null) return null;
+        try {
+            if (!node.isClickable() || !node.isEnabled() || node.isEditable()) return null;
+            node.getBoundsInScreen(tmp);
+            int w = tmp.width(), h = tmp.height(), cy = tmp.centerY(), cx = tmp.centerX();
+            if (w < minSize || h < minSize || w > maxSize || h > maxSize) return null;
+            if (cx > maxLeftX || tmp.right >= anchorLeft) return null;
+            if (Math.abs(cy - anchorY) > tolY) return null;
+            if (w < h * 0.55f || w > h * 1.8f) return null;
+            return node;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private boolean isSelectedUp(AccessibilityNodeInfo node, int levels) {
+        AccessibilityNodeInfo cur = node;
+        for (int i = 0; i < levels && cur != null; i++) {
+            if (cur.isSelected()) return true;
+            cur = cur.getParent();
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findSiblingChip(AccessibilityNodeInfo cloudChip) {
+        AccessibilityNodeInfo parent = cloudChip.getParent();
+        for (int level = 0; level < 2 && parent != null; level++) {
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                AccessibilityNodeInfo child = parent.getChild(i);
+                if (child == null || child == cloudChip) continue;
+                String t = norm(child.getText());
+                if ("云端".equals(t)) continue;
+                AccessibilityNodeInfo clickable = clickableSelfOrAncestor(child);
+                if (clickable == null) clickable = findClickableInside(child, 0);
+                if (clickable != null) return clickable;
+            }
+            parent = parent.getParent();
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findClickableInside(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 3) return null;
+        if (node.isClickable() && node.isEnabled()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo r = findClickableInside(node.getChild(i), depth + 1);
+            if (r != null) return r;
+        }
+        return null;
     }
 
     private boolean containsTargetModel(String s) {
@@ -230,6 +344,16 @@ public class QoderCallAccessibilityService extends AccessibilityService {
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    private boolean performScroll(AccessibilityNodeInfo node) {
+        try {
+            if (node != null && node.isScrollable() && node.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                return true;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return false;
     }
 
     private static String norm(CharSequence cs) {

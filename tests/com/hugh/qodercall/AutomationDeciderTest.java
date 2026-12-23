@@ -9,116 +9,95 @@ public final class AutomationDeciderTest {
     }
 
     public static void main(String[] args) {
-        // A. 完整目标链路：任务列表 -> 新建任务(云端落地) -> 切连接电脑 -> 开模型选择器 -> 选免费自动组 -> 开始语音 -> 引导 -> 通话中
+        // A. 用户截图真实场景：首页已选中 Mac 电脑（非云端），底栏只有 + 和绿色语音钮，无模型徽标
         AutomationDecider d = new AutomationDecider();
         AutomationDecider.Signals s = new AutomationDecider.Signals();
-        s.newTaskAvailable = true;
+        s.startConversation = true; s.plusButtonAvailable = true;
         AutomationDecider.Decision a1 = d.decide(s, 1000);
-        check(a1.action == AutomationDecider.Action.CLICK_NEW_TASK, "A1 click new task");
+        check(a1.action == AutomationDecider.Action.OPEN_PLUS_MENU, "A1 tap plus button on home composer");
         d.markExecuted(a1.action, 1000);
 
-        // 新建落地默认在云端，绝不能直接点语音
+        // + 面板展开：出现「模型」项，先点模型而非直接语音
         s = new AutomationDecider.Signals();
-        s.onNewTaskPage = true; s.localTabAvailable = true; s.cloudEvidence = true;
-        s.modelChipMatches = true; s.startConversation = true;
-        AutomationDecider.Decision a2 = d.decide(s, 2000);
-        check(a2.action == AutomationDecider.Action.CLICK_LOCAL_TAB, "A2 force local tab before voice even if chip matches");
-        d.markExecuted(a2.action, 2000);
-        check(d.decide(s, 2500).action == AutomationDecider.Action.NONE, "A2 local click cooldown");
-        s.cloudEvidence = false; s.localTabSelected = true;
-        s.modelChipMatches = false; s.modelSelectorAvailable = true;
-        AutomationDecider.Decision a3 = d.decide(s, 3000);
-        check(a3.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "A3 open model selector when target not selected");
-        d.markExecuted(a3.action, 3000);
+        s.startConversation = true; s.plusButtonAvailable = true; s.plusMenuOpen = true; s.modelMenuItemAvailable = true;
+        AutomationDecider.Decision a2 = d.decide(s, 1600);
+        check(a2.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "A2 tap 模型 menu item");
+        d.markExecuted(a2.action, 1600);
 
-        // 弹窗加载期没有目标行时不乱点
-        s = new AutomationDecider.Signals(); s.onNewTaskPage = true; s.localTabAvailable = true; s.localTabSelected = true; s.startConversation = true;
-        check(d.decide(s, 3500).action == AutomationDecider.Action.NONE, "A4 wait for model sheet load");
-        s.targetModelRowPresent = true; s.modelSelectorAvailable = true;
-        AutomationDecider.Decision a4 = d.decide(s, 4000);
-        check(a4.action == AutomationDecider.Action.SELECT_TARGET_MODEL, "A5 select free-auto target row");
-        d.markExecuted(a4.action, 4000);
+        // 模型面板列表：默认不在视口，先滚动再命中
+        s = new AutomationDecider.Signals();
+        s.modelListScrollable = true;
+        AutomationDecider.Decision sc = d.decide(s, 3000);
+        check(sc.action == AutomationDecider.Action.SCROLL_MODEL_LIST, "A3 scroll model list when target row offscreen");
+        d.markExecuted(sc.action, 3000);
+        s.targetModelRowPresent = true;
+        AutomationDecider.Decision pick = d.decide(s, 4400);
+        check(pick.action == AutomationDecider.Action.SELECT_TARGET_MODEL, "A4 select 免费-自动-NEW row");
+        d.markExecuted(pick.action, 4400);
 
-        // 选中后模型页面上目标 chip 已显示，允许点语音
-        s.targetModelRowPresent = false; s.modelChipMatches = true; s.guideStart = false;
-        AutomationDecider.Decision a5 = d.decide(s, 5000);
-        check(a5.action == AutomationDecider.Action.CLICK_START_CONVERSATION, "A6 only after model chosen click start voice");
-        d.markExecuted(a5.action, 5000);
+        // 选完后 + 菜单还开着：只按一次返回收起菜单，再点绿色语音按钮
+        s = new AutomationDecider.Signals();
+        s.plusMenuOpen = true; s.startConversation = true; s.modelChipMatches = true;
+        AutomationDecider.Decision backMenu = d.decide(s, 5000);
+        check(backMenu.action == AutomationDecider.Action.CLOSE_PLUS_MENU, "A5 close leftover plus menu once");
+        d.markExecuted(backMenu.action, 5000);
+        s.plusMenuOpen = false;
+        AutomationDecider.Decision voice = d.decide(s, 5500);
+        check(voice.action == AutomationDecider.Action.CLICK_START_CONVERSATION, "A6 click green start voice button after model ready");
+        d.markExecuted(voice.action, 5500);
         s.guideStart = true;
-        check(d.decide(s, 5600).action == AutomationDecider.Action.CLICK_GUIDE_START, "A7 click first-use guide start");
+        check(d.decide(s, 6000).action == AutomationDecider.Action.CLICK_GUIDE_START, "A7 first-use guide 开始语音");
         s.guideStart = false; s.voiceActive = true;
-        check(d.decide(s, 6500).action == AutomationDecider.Action.ALREADY_ACTIVE, "A8 reach active voice and stop");
+        check(d.decide(s, 7000).action == AutomationDecider.Action.ALREADY_ACTIVE, "A8 voice active terminal");
 
-        // B. 目标模型始终不存在：超时关弹窗、重试上限后终止，绝不点语音
-        AutomationDecider d2 = new AutomationDecider();
+        // B. 顶部误选「云端」标签：先点旁边的电脑设备芯片，绝不开始切模型/语音
+        AutomationDecider dB = new AutomationDecider();
         AutomationDecider.Signals b = new AutomationDecider.Signals();
-        b.startConversation = true; b.modelSelectorAvailable = true; b.modelChipMatches = false;
-        long t = 10_000;
-        for (int round = 0; round < 2; round++) {
-            AutomationDecider.Decision open = d2.decide(b, t);
-            check(open.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "B retry open model selector round " + round);
-            d2.markExecuted(open.action, t);
-            check(d2.decide(b, t + 5000).action == AutomationDecider.Action.NONE, "B never click voice while model missing");
-            AutomationDecider.Decision close = d2.decide(b, t + 9500);
-            check(close.action == AutomationDecider.Action.CLOSE_MODEL_SHEET, "B close stuck model sheet on timeout");
-            d2.markExecuted(close.action, t + 9500);
-            t += 15_000;
-        }
-        AutomationDecider.Decision fail = d2.decide(b, t + 100);
-        check(fail.action == AutomationDecider.Action.FAIL_TERMINAL && fail.terminal, "B fail closed after retry cap, never fallback to Auto voice");
+        b.localTabSwitchNeeded = true; b.startConversation = true; b.plusButtonAvailable = true;
+        check(dB.decide(b, 1000).action == AutomationDecider.Action.CLICK_LOCAL_TAB, "B1 switch from 云端 chip to local computer chip first");
+        dB.markExecuted(AutomationDecider.Action.CLICK_LOCAL_TAB, 1000);
+        check(dB.decide(b, 1200).action == AutomationDecider.Action.NONE, "B2 local switch cooldown prevents model tap while switching");
 
-        // C. 已经在本地会话页：只需把模型切成免费自动组，不用重建任务
-        AutomationDecider d3 = new AutomationDecider();
+        // C. 目标免费自动模型始终不存在：滚完仍无 -> 关弹窗 -> 重试后失败终止，绝不点 Auto 语音
+        AutomationDecider dC = new AutomationDecider();
         AutomationDecider.Signals c = new AutomationDecider.Signals();
-        c.startConversation = true; c.modelSelectorAvailable = true; c.modelChipMatches = false;
-        AutomationDecider.Decision c1 = d3.decide(c, 1000);
-        check(c1.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "C existing local composer opens model selector directly without new task");
-        d3.markExecuted(c1.action, 1000);
-        c.targetModelRowPresent = true;
-        AutomationDecider.Decision c2 = d3.decide(c, 1800);
-        check(c2.action == AutomationDecider.Action.SELECT_TARGET_MODEL, "C select target row");
-        d3.markExecuted(c2.action, 1800);
-        c.targetModelRowPresent = false;
-        check(d3.decide(c, 2500).action == AutomationDecider.Action.CLICK_START_CONVERSATION, "C start voice after model chosen");
+        c.startConversation = true; c.modelMenuItemAvailable = true; c.modelListScrollable = true;
+        long t = 10_000;
+        for (int cycle = 0; cycle < 2; cycle++) {
+            AutomationDecider.Decision open = dC.decide(c, t);
+            check(open.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "C open model selector cycle " + cycle);
+            dC.markExecuted(open.action, t);
+            AutomationDecider.Decision scroll = dC.decide(c, t + 2000);
+            check(scroll.action == AutomationDecider.Action.SCROLL_MODEL_LIST, "C scroll search cycle " + cycle);
+            dC.markExecuted(scroll.action, t + 2000);
+            AutomationDecider.Decision close = dC.decide(c, t + 16500);
+            check(close.action == AutomationDecider.Action.CLOSE_MODEL_SHEET, "C timeout close sheet cycle " + cycle);
+            dC.markExecuted(close.action, t + 16500);
+            t += 20_000;
+        }
+        AutomationDecider.Decision fail = dC.decide(c, t);
+        check(fail.action == AutomationDecider.Action.FAIL_TERMINAL && fail.terminal, "C fail closed without Auto fallback voice");
 
-        // C2. 停在旧云端会话且弹窗没有目标行 -> 关弹窗后自动退回“新建任务”而不是终止
-        AutomationDecider dCloud = new AutomationDecider();
-        AutomationDecider.Signals cl = new AutomationDecider.Signals();
-        cl.startConversation = true; cl.modelSelectorAvailable = true; cl.newTaskAvailable = true;
-        AutomationDecider.Decision co = dCloud.decide(cl, 1000);
-        check(co.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "C2 open model sheet on old cloud composer");
-        dCloud.markExecuted(co.action, 1000);
-        AutomationDecider.Decision cc = dCloud.decide(cl, 11000);
-        check(cc.action == AutomationDecider.Action.CLOSE_MODEL_SHEET, "C2 cloud sheet without BYOK target times out and closes");
-        dCloud.markExecuted(cc.action, 11000);
-        cl.startConversation = false; // 关弹窗后回旧会话，仍找到新建任务入口
-        AutomationDecider.Decision cn = dCloud.decide(cl, 11200);
-        check(cn.action == AutomationDecider.Action.CLICK_NEW_TASK, "C2 automatically navigates to new task instead of failing");
-        dCloud.markExecuted(cn.action, 11200);
-        cl.onNewTaskPage = true; cl.localTabAvailable = true; cl.cloudEvidence = true; cl.newTaskAvailable = false;
-        check(dCloud.decide(cl, 12000).action == AutomationDecider.Action.CLICK_LOCAL_TAB, "C2 new landing switches from cloud to local computer");
+        // D. 直接模型项入口（不经过 + 菜单）和权限安全保护
+        AutomationDecider dD = new AutomationDecider();
+        AutomationDecider.Signals e = new AutomationDecider.Signals();
+        e.modelMenuItemAvailable = true; e.startConversation = true;
+        AutomationDecider.Decision d1 = dD.decide(e, 1000);
+        check(d1.action == AutomationDecider.Action.OPEN_MODEL_SELECTOR, "D1 direct model item shortcut works");
+        dD.markExecuted(d1.action, 1000);
+        e.targetModelRowPresent = true;
+        AutomationDecider.Decision d2 = dD.decide(e, 1500);
+        check(d2.action == AutomationDecider.Action.SELECT_TARGET_MODEL, "D2 direct select row");
+        dD.markExecuted(d2.action, 1500);
+        e.targetModelRowPresent = false;
+        check(dD.decide(e, 2000).action == AutomationDecider.Action.CLICK_START_CONVERSATION, "D3 direct path starts voice without plus menu back");
 
-        // D. 安全保护：麦克风权限与悬浮球提示不越权；已在通话不重复点
-        AutomationDecider d4 = new AutomationDecider();
+        AutomationDecider dSafe = new AutomationDecider();
         AutomationDecider.Signals m = new AutomationDecider.Signals();
         m.micPermissionPrompt = true; m.startConversation = true; m.modelChipMatches = true;
-        check(d4.decide(m, 100).action == AutomationDecider.Action.WAIT_FOR_PERMISSION, "D1 leave mic permission to user");
+        check(dSafe.decide(m, 100).action == AutomationDecider.Action.WAIT_FOR_PERMISSION, "S1 mic permission never auto clicked");
         m.micPermissionPrompt = false; m.overlayPrompt = true; m.overlayCancel = true;
-        check(d4.decide(m, 200).action == AutomationDecider.Action.DISMISS_OVERLAY, "D2 dismiss optional overlay prompt");
-        m.overlayPrompt = false; m.voiceActive = true;
-        check(d4.decide(m, 300).action == AutomationDecider.Action.ALREADY_ACTIVE, "D3 active voice terminal");
-
-        // E. 无关页面不乱点，点新建任务有次数上限
-        AutomationDecider d5 = new AutomationDecider();
-        AutomationDecider.Signals u = new AutomationDecider.Signals();
-        u.newTaskAvailable = true;
-        long nt = 1000;
-        for (int i = 0; i < 3; i++) {
-            AutomationDecider.Decision r = d5.decide(u, nt);
-            check(r.action == AutomationDecider.Action.CLICK_NEW_TASK, "E new task attempt " + i);
-            d5.markExecuted(r.action, nt); nt += 3500;
-        }
-        check(d5.decide(u, nt).action == AutomationDecider.Action.NONE, "E new task capped at 3, never clicks random items");
+        check(dSafe.decide(m, 200).action == AutomationDecider.Action.DISMISS_OVERLAY, "S2 optional overlay prompt dismissed");
 
         System.out.println("PASS: " + checks + "/" + checks + " checks passed");
     }
