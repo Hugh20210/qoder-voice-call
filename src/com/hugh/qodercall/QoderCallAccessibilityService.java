@@ -18,10 +18,14 @@ public class QoderCallAccessibilityService extends AccessibilityService {
 
     private static final class Found {
         final AutomationDecider.Signals s = new AutomationDecider.Signals();
-        AccessibilityNodeInfo overlayCancel;
+        AccessibilityNodeInfo localTab;
+        AccessibilityNodeInfo newTask;
+        AccessibilityNodeInfo modelSelector;
+        AccessibilityNodeInfo targetModelRow;
         AccessibilityNodeInfo guideStart;
         AccessibilityNodeInfo startConversation;
-        AccessibilityNodeInfo newTask;
+        AccessibilityNodeInfo overlayCancel;
+        boolean chooserMode = false;
     }
 
     @Override
@@ -38,7 +42,7 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
             if (!timeoutNotified) {
                 timeoutNotified = true;
-                safeToast("未自动找到语音入口，请在 Qoder 内手动点「开始语音对话」（如未登录请先登录）");
+                safeToast("未能在「本机 + 免费-自动-NEW」下进入语音，已停止操作（未改用 Auto）。请检查电脑远程控制与模型列表后重试。");
             }
             return;
         }
@@ -57,38 +61,59 @@ public class QoderCallAccessibilityService extends AccessibilityService {
         try {
             CharSequence pkg = root.getPackageName();
             if (pkg != null && !QODER_CN_PKG.contentEquals(pkg)) return;
-            Found found = new Found();
-            int[] budget = new int[]{1200};
-            collect(root, found, budget, 0);
-            // 统一在遍历结束后计算按钮可见标志，避免子节点遍历先后顺序造成漏判
-            found.s.overlayCancel = found.overlayCancel != null;
-            found.s.guideStart = found.guideStart != null;
-            found.s.startConversation = found.startConversation != null;
-            found.s.newTask = found.newTask != null;
+            Found f = new Found();
+            int[] budget = new int[]{1400};
+            collect(root, f, budget, 0);
+            finalizeSignals(f);
 
-            AutomationDecider.Decision d = decider.decide(found.s, now);
+            AutomationDecider.Decision d = decider.decide(f.s, now);
             if (d.action == AutomationDecider.Action.ALREADY_ACTIVE) {
                 prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
-                Log.i(TAG, "Voice conversation already active; automation finished.");
+                Log.i(TAG, "Voice conversation active with local/free-auto flow.");
+                return;
+            }
+            if (d.action == AutomationDecider.Action.FAIL_TERMINAL) {
+                prefs.edit().putLong(StateStore.KEY_DONE_AT, reqAt).apply();
+                safeToast("未找到可选的「免费-自动-NEW」模型，已停在语音前（未用 Auto 代跑）。请确认连接的是本机电脑而非云端。");
+                return;
+            }
+
+            if (d.action == AutomationDecider.Action.CLOSE_MODEL_SHEET) {
+                if (performGlobalAction(GLOBAL_ACTION_BACK)) {
+                    decider.markExecuted(d.action, now);
+                    Log.i(TAG, "Closed model sheet after target row timeout.");
+                }
                 return;
             }
 
             AccessibilityNodeInfo target = null;
             switch (d.action) {
-                case DISMISS_OVERLAY: target = found.overlayCancel; break;
-                case CLICK_GUIDE_START: target = found.guideStart; break;
-                case CLICK_START_CONVERSATION: target = found.startConversation; break;
-                case CLICK_NEW_TASK: target = found.newTask; break;
+                case CLICK_NEW_TASK: target = f.newTask; break;
+                case CLICK_LOCAL_TAB: target = f.localTab; break;
+                case OPEN_MODEL_SELECTOR: target = f.modelSelector; break;
+                case SELECT_TARGET_MODEL: target = f.targetModelRow; break;
+                case CLICK_GUIDE_START: target = f.guideStart; break;
+                case CLICK_START_CONVERSATION: target = f.startConversation; break;
+                case DISMISS_OVERLAY: target = f.overlayCancel; break;
                 default: break;
             }
             if (target != null && performClick(target)) {
                 decider.markExecuted(d.action, now);
-                Log.i(TAG, "Executed automation action: " + d.action);
+                Log.i(TAG, "Executed action: " + d.action);
             }
         } catch (RuntimeException e) {
-            // 窗口切换瞬间节点失效属常见现象，等下一次无障碍事件即可
-            Log.w(TAG, "Transient node error, will retry on next event.");
+            Log.w(TAG, "Transient node error, retry on next event.");
         }
+    }
+
+    private void finalizeSignals(Found f) {
+        f.s.overlayCancel = f.overlayCancel != null;
+        f.s.guideStart = f.guideStart != null;
+        f.s.startConversation = f.startConversation != null;
+        f.s.newTaskAvailable = f.newTask != null;
+        f.s.modelSelectorAvailable = f.modelSelector != null;
+        f.s.localTabAvailable = f.localTab != null;
+        f.s.targetModelRowPresent = f.targetModelRow != null;
     }
 
     @Override
@@ -103,6 +128,9 @@ public class QoderCallAccessibilityService extends AccessibilityService {
         String desc = norm(node.getContentDescription());
         String label = !text.isEmpty() ? text : desc;
         String alt = !desc.isEmpty() ? desc : text;
+        boolean hasLocal = label.equals("本地") || alt.equals("本地");
+        boolean hasConnectPc = label.equals("连接电脑") || alt.equals("连接电脑");
+        boolean hasCloudTab = label.equals("云端工作") || alt.equals("云端工作");
 
         if ("结束语音对话".equals(label) || "结束语音对话".equals(alt)) {
             f.s.voiceActive = true;
@@ -116,8 +144,48 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             f.s.micPermissionPrompt = true;
         }
 
-        if (f.overlayCancel == null
-                && ("暂不开启".equals(label) || "暂不开启".equals(alt))) {
+        // 新建任务落地页特征：连接电脑/云端工作切换标签，或新建页输入框提示
+        if (hasConnectPc || hasCloudTab || label.contains("描述你的任务...") || desc.contains("描述你的任务...")) {
+            f.s.onNewTaskPage = true;
+        }
+        // 云端工作当前态证据：顶部云端标签被选中，或页面出现云端专属提示/副标题
+        if (label.contains("在云端听候你的派遣") || label.contains("从这里发起你的云端任务")
+                || desc.contains("在云端听候你的派遣") || desc.contains("从这里发起你的云端任务")) {
+            f.s.cloudEvidence = true;
+        }
+
+        // 本地标签：优先「连接电脑」；若处于「选择环境」弹窗则认精确「本地」
+        if (hasConnectPc && f.localTab == null) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null) {
+                f.localTab = c;
+                if (c.isSelected() || (c.getParent() != null && c.getParent().isSelected())) f.s.localTabSelected = true;
+            }
+        }
+        if (hasCloudTab) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null && (c.isSelected() || (c.getParent() != null && c.getParent().isSelected()))) {
+                f.s.cloudEvidence = true;
+            }
+        }
+
+        // 模型选择器：精确文本或 contentDescription「选择模型」
+        if (f.modelSelector == null && ("选择模型".equals(label) || "选择模型".equals(alt)
+                || desc.contains("选择模型") || label.contains("选择模型"))) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null) f.modelSelector = c;
+        }
+
+        // 目标免费自动路由组（显示名“免费-自动-NEW · routing group”或原始 group/new-1）
+        if (containsTargetModel(label) || containsTargetModel(alt)) {
+            AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
+            if (c != null) {
+                f.targetModelRow = c; // 若模型弹窗处于打开状态，作为待点行；否则代表当前模型 chip 已匹配
+                f.s.modelChipMatches = true;
+            }
+        }
+
+        if (f.overlayCancel == null && ("暂不开启".equals(label) || "暂不开启".equals(alt))) {
             AccessibilityNodeInfo c = clickableSelfOrAncestor(node);
             if (c != null) f.overlayCancel = c;
         }
@@ -139,6 +207,12 @@ public class QoderCallAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) collect(child, f, budget, depth + 1);
         }
+    }
+
+    private boolean containsTargetModel(String s) {
+        if (s == null || s.isEmpty()) return false;
+        String lower = s.toLowerCase();
+        return lower.contains("免费-自动-new") || lower.contains("group/new-1");
     }
 
     private AccessibilityNodeInfo clickableSelfOrAncestor(AccessibilityNodeInfo node) {
