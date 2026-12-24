@@ -140,7 +140,7 @@ public class MainActivity extends Activity {
         root.addView(badge, new LinearLayout.LayoutParams(dp(84), dp(84)));
 
         TextView title = new TextView(this);
-        title.setText("Qoder 语音通话");
+        title.setText("可达鸭电话");
         title.setTextSize(23);
         title.setTextColor(Color.rgb(24, 38, 30));
         title.setGravity(Gravity.CENTER);
@@ -148,7 +148,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView desc = new TextView(this);
-        desc.setText("v1.3.0 · 强制本机 + 免费自动模型\n\n基于真机控件 ID：直接点击模型药丸（modelRow）→ 自定义 → 免费-自动-NEW（group/new-1），核对药丸文本后点绿色语音钮。切不到目标模型会停在语音前，不拿 Auto 代跑。\n\n只需首次开启一次无障碍权限：在列表找到「Qoder 语音自动接通」，打开开关并确认系统提示，返回本页就会自动拨打。\n\n本应用自身不联网、不录音；首次进入 Qoder 如需登录或允许麦克风权限，请手动完成一次。");
+        desc.setText("可达鸭电话 v1.4.3 · 强制本机 + 免费自动模型\n\n基于真机控件 ID：直接点击模型药丸（modelRow）→ 自定义 → 免费-自动-NEW（group/new-1），核对药丸文本后点绿色语音钮。切不到目标模型会停在语音前，不拿 Auto 代跑。\n\n只需首次开启一次无障碍权限：在列表找到「Qoder 语音自动接通」，打开开关并确认系统提示，返回本页就会自动拨打。\n\n本应用自身不联网、不录音；首次进入 Qoder 如需登录或允许麦克风权限，请手动完成一次。");
         desc.setTextSize(15);
         desc.setTextColor(Color.rgb(75, 90, 82));
         desc.setLineSpacing(0, 1.3f);

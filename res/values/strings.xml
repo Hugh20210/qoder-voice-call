@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Qoder 语音通话</string>
+    <string name="app_name">可达鸭电话</string>
     <string name="accessibility_service_label">Qoder 语音自动接通</string>
     <string name="accessibility_service_description">仅在点击本应用图标后的 75 秒内，自动选择本机（连接电脑）环境与“免费-自动-NEW”模型后点击进入语音；不收集、不上传屏幕内容。</string>
 </resources>
