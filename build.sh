@@ -6,7 +6,7 @@ SDK="$HOME/Library/Android/sdk"
 BT="$SDK/build-tools/36.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 KS="$HOME/.android/debug.keystore"
-OUT="$PWD/deliverables/qoder-voice-call-1.3.0.apk"
+OUT="$PWD/deliverables/qoder-voice-call-1.4.2.apk"
 WORK="$PWD/build/app"
 
 # 1) 先跑纯 Java 决策状态机测试

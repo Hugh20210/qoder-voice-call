@@ -69,11 +69,19 @@ public class MainActivity extends Activity {
             return;
         }
         launchedThisInstance = true;
-        Toast.makeText(this, "正在连接本机并切到「免费-自动-NEW」…", Toast.LENGTH_SHORT).show();
         StateStore.requestCall(this);
         try {
-            launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(launch);
+            // 直接显式启动已导出的 com.qoder.mobile.MainActivity，跳过 DomesticLaunchActivity 启动页跳转
+            Intent direct = new Intent(Intent.ACTION_MAIN);
+            direct.setClassName(QODER_CN_PKG, "com.qoder.mobile.MainActivity");
+            direct.addCategory(Intent.CATEGORY_LAUNCHER);
+            direct.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(direct);
+            } catch (Exception directErr) {
+                launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+            }
             overridePendingTransition(0, 0);
             finish();
         } catch (Exception e) {
